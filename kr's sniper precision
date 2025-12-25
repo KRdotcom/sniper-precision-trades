@@ -1,0 +1,69 @@
+//@version=5
+strategy("KR Sniper Precision Strategy", overlay=true, initial_capital=10000, currency=currency.USD)
+
+// --- INPUTS ---
+timezone_offset = input.int(-5, "NYC Timezone Offset", minval=-12, maxval=12)
+trade_session = input.session("0930-1600", "Trading Window (NY Time)")
+show_4h = input.bool(true, "Show 4H High/Low")
+show_1h = input.bool(true, "Show 1H High/Low")
+show_daily = input.bool(true, "Show Daily High/Low")
+
+// --- TIME LOGIC ---
+is_ny_open = not na(time(timeframe.period, trade_session, "America/New_York"))
+is_930_exact = hour == 9 and minute == 30 // Start looking after 9:30 AM NYC
+
+// --- LEVEL MARKING (Higher Timeframes) ---
+get_htf_levels(tf) =>
+    h = request.security(syminfo.tickerid, tf, high[1], lookahead=barmerge.lookahead_on)
+    l = request.security(syminfo.tickerid, tf, low[1], lookahead=barmerge.lookahead_on)
+    [h, l]
+
+[h4_high, h4_low] = get_htf_levels("240")
+[h1_high, h1_low] = get_htf_levels("60")
+[d_high, d_low] = get_htf_levels("D")
+
+// Plotting HTF Levels
+plot(show_4h ? h4_high : na, "4H High", color.new(color.red, 50), style=plot.style_stepline)
+plot(show_4h ? h4_low : na, "4H Low", color.new(color.green, 50), style=plot.style_stepline)
+plot(show_1h ? h1_high : na, "1H High", color.new(color.orange, 50), style=plot.style_stepline)
+plot(show_1h ? h1_low : na, "1H Low", color.new(color.blue, 50), style=plot.style_stepline)
+
+// --- LIQUIDITY SWEEP & BOS LOGIC ---
+var float swept_high = na
+var float swept_low = na
+var bool sweep_detected = false
+
+// Detect Sweep: Price goes above HTF High then closes below it (or vice-versa)
+bullish_sweep = (high > h4_high or high > h1_high or high > d_high) and close < h4_high and is_ny_open
+bearish_sweep = (low < h4_low or low < h1_low or low < d_low) and close > h4_low and is_ny_open
+
+// 5min Market Structure Shift (MSS/BOS)
+// Simplified: Last 5m Swing High/Low broken
+five_min_high = ta.highest(high, 5)
+five_min_low = ta.lowest(low, 5)
+mss_up = bearish_sweep and ta.crossover(close, five_min_high[1])
+mss_down = bullish_sweep and ta.crossunder(close, five_min_low[1])
+
+// --- FVG / EQ DETECTION ---
+// Fair Value Gap (FVG)
+bull_fvg = low > high[2] and is_ny_open
+bear_fvg = high < low[2] and is_ny_open
+
+// --- ENTRY CONDITIONS ---
+// Wait for 9:30 AM -> Sweep -> 5m BOS -> Retracement to FVG/EQ
+long_condition = is_ny_open and mss_up and bull_fvg
+short_condition = is_ny_open and mss_down and bear_fvg
+
+// --- EXECUTION ---
+if (long_condition)
+    strategy.entry("Sniper Long", strategy.long, comment="BOS + FVG Entry")
+
+if (short_condition)
+    strategy.entry("Sniper Short", strategy.short, comment="BOS + FVG Entry")
+
+// --- EXIT (Opposing Liquidity) ---
+if (strategy.position_size > 0)
+    strategy.exit("TP/SL", "Sniper Long", limit=h1_high, stop=h1_low)
+
+if (strategy.position_size < 0)
+    strategy.exit("TP/SL", "Sniper Short", limit=h1_low, stop=h1_high)
